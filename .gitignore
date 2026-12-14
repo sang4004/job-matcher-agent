@@ -163,3 +163,9 @@ data/
 next-env.d.ts
 *.tsbuildinfo
 .vercel
+
+# Isolated job pilot run artifacts and private profile
+.pilot-runs/
+.pilot-profile.json
+
+__pycache__/
