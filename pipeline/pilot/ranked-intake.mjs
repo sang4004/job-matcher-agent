@@ -16,8 +16,10 @@ export function ref(url) {
     if (["www.saramin.co.kr", "m.saramin.co.kr"].includes(h))
       [platform,id] = ["saramin", /\/(?:job-search\/view|recruit\/view|relay\/view)$/.test(path) ? u.searchParams.get("rec_idx") : null];
     if (h === "career.rememberapp.co.kr") [platform,id] = ["remember", path.match(/^\/job\/posting\/(\d+)$/)?.[1]];
+    if (h === "careers.daangn.com") [platform,id] = ["company", path.match(/^\/jobs\/role\/(\d+)$/)?.[1]];
+    if (["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(h)) [platform,id] = ["company", path.match(/^\/[a-z0-9_-]+\/jobs\/(\d+)$/)?.[1]];
     if (["groupby.kr", "www.groupby.kr"].includes(h)) [platform,id] = ["groupby", path.match(/^\/positions\/(\d+)$/)?.[1]];
-    return platform && /^\d{1,15}$/.test(id ?? "") ? { platform, key: platform + ":" + id } : null;
+    return platform && /^\d{1,15}$/.test(id ?? "") ? { platform, key: platform + ":" + (platform === "company" ? (h === "careers.daangn.com" ? "daangn:" : "greenhouse:" + path.split("/")[1] + ":") : "") + id } : null;
   } catch { return null; }
 }
 function publicHttps(value) {
@@ -49,10 +51,11 @@ const corroboration = (a,b) => {
 };
 const references = (j) => [...new Set([j.url, ...(j.aliases ?? [])].map(ref).filter(Boolean).map(r => r.key))];
 const CLOSED = new Set(["지원 완료","접수","면접 진행","합격","불합격","응답 대기"]);
-export function plan({ jobs, history }) {
+export function plan({ jobs, history, supplemental = false }) {
   if (!Array.isArray(jobs) || !Array.isArray(history)) throw new TypeError("jobs and history arrays required");
   const perPlatform = Object.fromEntries(PLATFORMS.map(x=>[x,0]));
-  const deferred = [], excluded = [], duplicateLinks = [], shortlist = [], linked = [];
+  const supplementCount = { company: 0, groupby: 0 };
+  const deferred = [], excluded = [], duplicateLinks = [], shortlist = [], linked = [], eligible = [];
   const known = history.map(job => ({
     job, fp:fingerprint(job), ids:new Set([...references(job), ...(job.keys ?? [])]),
   }));
@@ -61,7 +64,7 @@ export function plan({ jobs, history }) {
   for (const item of incoming) {
     const { j, source, p } = item;
     const fp = fingerprint(j);
-    if (!source || !PLATFORMS.includes(source.platform) || !fp) {deferred.push({job:j,reason:"출처 또는 공고 식별 확인 필요"});continue;}
+    if (!source || !(PLATFORMS.includes(source.platform) || supplemental && ["company","groupby"].includes(source.platform)) || !fp) {deferred.push({job:j,reason:"출처 또는 공고 식별 확인 필요"});continue;}
     const ids = references(j);
     const exact = known.find(k => ids.some(id => k.ids.has(id)));
     if (exact) {
@@ -86,11 +89,20 @@ export function plan({ jobs, history }) {
     if (j.status === "closed" || j.mandatoryFit === "no") {excluded.push({job:j,reason:"마감 또는 필수 조건 미충족"});continue;}
     if (j.status !== "open" || !p.eligible) {deferred.push({job:j,reason:!p.eligible ? p.label : "모집 상태 또는 필수 조건 확인 필요"});continue;}
     linked.push({job:j,fp,ids:new Set(ids)});
-    if (perPlatform[source.platform] >= MAX_PER_PLATFORM || shortlist.length >= MAX_FIRST_PASS) continue;
-    perPlatform[source.platform]++;
-    shortlist.push({ key:source.key, platform:source.platform, priority:p.label, rank:p.rank, job:j });
+    eligible.push({ key:source.key, platform:source.platform, priority:p.label, rank:p.rank, job:j });
   }
-  return {shortlist, perPlatform, excluded, deferred, duplicateLinks, deepLimit:MAX_DEEP};
+  for (const row of eligible.filter(x => PLATFORMS.includes(x.platform))) {
+    if (perPlatform[row.platform] >= MAX_PER_PLATFORM || shortlist.length >= MAX_FIRST_PASS) continue;
+    perPlatform[row.platform]++;
+    shortlist.push(row);
+  }
+  for (const row of eligible.filter(x => !PLATFORMS.includes(x.platform))) {
+    if (shortlist.length >= MAX_FIRST_PASS) break;
+    supplementCount[row.platform]++;
+    shortlist.push(row);
+  }
+  shortlist.sort((a,b)=>a.rank-b.rank);
+  return {shortlist, perPlatform, supplementCount, excluded, deferred, duplicateLinks, deepLimit:MAX_DEEP};
 }
 
 export function pickDeep(shortlist, scores) {

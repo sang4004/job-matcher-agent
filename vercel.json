@@ -1,9 +1,15 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "node --version",
+  "buildCommand": "node --check api/job-pilot-screen.mjs",
+  "outputDirectory": "pilot-preview-site",
   "git": {
     "deploymentEnabled": {
       "feat/telegram-job-pilot": false,
-      "pilot/job-intake-priorities": false
+      "pilot/job-intake-priorities": false,
+      "pilot/job-workflow-integration": false
     }
-  }
+  },
+  "functions": { "api/job-pilot-screen.mjs": { "maxDuration": 40 } }
 }

@@ -1,0 +1,23 @@
+# Telegram → 공고 검색 → 검증·수정·최종 검증 → 노션
+
+별도 브랜치 `pilot/job-workflow-integration`만 사용합니다. `main`, 운영 Neon, 기존 Actions는 수정하지 않습니다. Preview 자동 배포는 꺼져 있습니다. 무료 전체 모의 검증:
+
+```sh
+node --import tsx --test pipeline/pilot/*.test.mjs
+python -m unittest discover -s integrations -p 'test_*.py'
+npm run typecheck
+```
+
+## 실제 연결 전 체크
+
+1. 수집 기준: 원티드·잡코리아·사람인·리멤버 각각 최대 5건입니다. 부족하면 허용된 기업 공식 공고와 검토한 그룹바이 공고로 보충하되 20건을 넘기지 않습니다. 직행은 발견 경로이고, 사람이 원문을 확인한 뒤 그 URL을 `reviewedListings`에 대표로 넣습니다. 원티드 403을 우회하거나 로그인 세션을 복사하지 않습니다. 사람인 키가 없어도 실행이 가능하나 공식 API는 호출하지 않습니다. 잡코리아·리멤버의 실제 공급 연결과 그룹바이 자동 수집은 승인된 경로가 생길 때까지 켜지지 않습니다. 제공형 Greenhouse 공개 Job Board GET과 승인된 사람인 API만 수집 어댑터가 있습니다. 공식 피드에서 발견만 한 건의 인원·업무 유형은 검증되기 전까지 순위에 넣지 않습니다.
+2. Vercel의 이 테스트 브랜치만 **Preview**로 수동 배포합니다. 이 Preview는 모델 1차 선별만 처리하고, Notion과 DOCX/PDF 원본, DB에 접근하지 않습니다. 서버에 이미 있는 Gemini 키를 재사용하고, 이 브랜치에만 설치한 별도 무작위 64자리 hex 토큰 `PILOT_BRIDGE_TOKEN`으로 로컬 브리지를 인증합니다. 키나 토큰은 채팅, Git, 빌드 로그에 넣지 않습니다. `PILOT_GENERATION_ENABLED=1`을 설정하기 전에는 HTTP 503으로 거절합니다. Vercel 배포 보호가 적용되어 있다면 관리자에게 승인된 서비스 인증을 사용합니다. 없으면 보호를 해제하거나 우회하지 않고 외부 브리지 연결을 보류합니다.
+3. 자동 저장은 개인 이직 공고 데이터 소스 한 곳만 공유한 별도 Notion Integration 토큰이 필요합니다. 토큰을 브리지의 비밀 환경 변수 `PILOT_NOTION_TOKEN`으로 설정합니다. Dot 대화의 Notion 연결 토큰이나 운영 DB 자격증명은 재사용하지 않습니다. Notion에 `보조 출처 URL` 속성이 있어야 합니다. 기존 행의 지원 상태와 지원일은 유지합니다. 공유한 직행 링크는 보조 출처에만 보존합니다.
+4. 우상 PC 전용 개인 폴더에 설정 JSON을 만들고 `PILOT_WORKFLOW_CONFIG`에 경로를 넣습니다. `reviewedListings`에는 검증한 원문 URL과 우선순위 규칙 입력, `checkedAt` ISO 시간을 넣습니다. 72시간이 넘은 수동 모집 상태는 미확인으로 돌립니다. `companyBoards`에 조회에 동의한 공개 보드의 `{board,company,enabled:true}`를 넣을 수 있어요. 승인된 사람인 키가 생긴 후에만 `saramin:{approved:true,keyword:"프론트엔드"}`과 비밀 `PILOT_SARAMIN_ACCESS_KEY`를 추가합니다. `notionDataSourceId`는 해당 개인 DB의 데이터 소스 ID입니다. `previewScreenUrl`은 특정 Preview의 `/api/job-pilot-screen` 입니다. `codex`, `claude`는 설치 검증된 절대 실행 경로(`.exe` 또는 Node 배포 파일)입니다. `evidence`는 원본 경력기술서 대신 선별한 짧은 사실 `[{id,fact}]`만 사용합니다.
+5. `PILOT_WORKFLOW_RESULTS`를 개인 폴더에 두고, 기존 브리지의 소유자 ID·봇 멘션 검사와 모의 테스트 경로 뒤에 `integrations/telegram_workflow_gate.py`의 `await maybe_workflow(update,prompt,bot_role,repo_path,fixture_receipt_path)`를 붙입니다. 현재 이직방 ID를 확인한 모의 테스트 영수증을 사용합니다. `PILOT_WORKFLOW_ENABLED=1`과 `PILOT_LIVE_CALLS_APPROVED=yes`는 실제 20/5 실행 비용과 자료 범위를 승인하기 전엔 설정하지 않습니다.
+6. 동일한 텔레그램 요청 ID는 재실행하지 않습니다. 하나의 PC·프로세스 세대·비공개 결과 디렉터리로 운영합니다. 유료 단계 또는 노션 저장이 실패한 경우 새로운 요청부터 만들지 말고 결과 파일과 실제 저장 상태를 확인합니다. 논리 잠금 파일이 남았을 경우 활성 작업이 없는지 먼저 확인합니다. 초안은 최종 근거 검증을 통과한 것만 로컬 실행별 파일로 남고, 방에는 공고 링크·판정·노션 링크만 갑니다. 원본 수정과 실제 지원은 하지 않습니다.
+
+## 두 경로
+
+- `@탐색이 찾아줘`: 승인된 출처 → 중복과 기존 지원 제외 → 20건 이하 Gemini 1차 → 상위 5건 이하 Codex 검증 → 추천만 Claude 초안 → 별도 Codex 최종 검증 → Notion 결과. Vercel은 Gemini 첫 단계만 실행합니다.
+- `@검증이 검토해줘 [등록된 원문 링크]`: 검색과 Gemini 1차를 생략하고 Codex 검증부터 시작합니다. 아직 확인되지 않은 링크를 입력해도 새 사이트나 로그인에 자동으로 접근하지 않습니다.
