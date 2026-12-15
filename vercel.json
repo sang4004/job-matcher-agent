@@ -2,16 +2,13 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "node --version",
-  "buildCommand": "node --check api/job-pilot-screen.mjs",
-  "outputDirectory": "pilot-preview-site",
+  "buildCommand": "node scripts/vercel-paid-job-intake.mjs",
+  "outputDirectory": "preview-smoke-output",
   "git": {
     "deploymentEnabled": {
-      "feat/telegram-job-pilot": false,
-      "pilot/job-intake-priorities": false,
-      "pilot/job-workflow-integration": false,
-      "pilot/job-workflow-progress": false,
-      "pilot/job-candidate-carryover": false
+      "pilot/vercel-gemini-preview-check": false,
+      "pilot/vercel-gemini-one-job": false,
+      "pilot/paid-job-intake-smoke": false
     }
-  },
-  "functions": { "api/job-pilot-screen.mjs": { "maxDuration": 40 } }
+  }
 }
