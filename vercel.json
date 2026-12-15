@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "node --version",
+  "buildCommand": "node scripts/vercel-gemini-preview-check.mjs",
+  "outputDirectory": "preview-smoke-output",
+  "git": {
+    "deploymentEnabled": {
+      "pilot/vercel-gemini-preview-check": false
+    }
+  }
+}
