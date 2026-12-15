@@ -106,7 +106,8 @@ def _worker_env(demo):
     allow = {"PATH","SYSTEMROOT","WINDIR","USERPROFILE","HOME","LOCALAPPDATA","APPDATA","TEMP","TMP","COMSPEC","PATHEXT"}
     if not demo:
         allow |= {"PILOT_WORKFLOW_ENABLED","PILOT_LIVE_CALLS_APPROVED","PILOT_WORKFLOW_CONFIG","PILOT_WORKFLOW_RESULTS",
-            "PILOT_NOTION_TOKEN","PILOT_SARAMIN_ACCESS_KEY","PILOT_BRIDGE_TOKEN","PILOT_PREVIEW_AUTOMATION_SECRET"}
+            "PILOT_NOTION_TOKEN","PILOT_SARAMIN_ACCESS_KEY","PILOT_BRIDGE_TOKEN","PILOT_PREVIEW_AUTOMATION_SECRET",
+            "PILOT_JOB_MATCH_APPROVED","JOB_MATCH_READONLY_DATABASE_URL"}
     return {k:v for k,v in os.environ.items() if k.upper() in allow}
 
 
@@ -184,7 +185,7 @@ async def maybe_workflow(update, prompt, role, repo, fixture_receipt=None):
         await update.message.reply_text("검토해줘 뒤에 지원되는 원문 링크 하나를 붙여주세요.")
         return True
     demo = route == "demo"
-    if not demo and (os.environ.get("PILOT_WORKFLOW_ENABLED") != "1" or os.environ.get("PILOT_LIVE_CALLS_APPROVED") != "yes"):
+    if not demo and (os.environ.get("PILOT_WORKFLOW_ENABLED") != "1" or (os.environ.get("PILOT_LIVE_CALLS_APPROVED") != "yes" and os.environ.get("PILOT_JOB_MATCH_APPROVED") != "yes")):
         await update.message.reply_text("실공고 연결은 준비 중이에요. 유료 호출이나 노션 저장은 하지 않았어요.")
         return True
     if _RUN_LOCK.locked():

@@ -91,7 +91,9 @@ export async function runWorkflow({request, history, evidence, adapters, now = D
   let queue=proposed.shortlist;
   if(request.mode==="search"){
     progress("screen_started",proposed.shortlist.length);
-    const out=await screenBatches(proposed.shortlist,[...proof.values()].slice(0,8),adapters.screen);
+    const out=adapters.reuseScreen
+      ? {scores:await adapters.reuseScreen(proposed.shortlist.map(({key})=>({key}))),batches:[]}
+      : await screenBatches(proposed.shortlist,[...proof.values()].slice(0,8),adapters.screen);
     usage.firstPassCalls=out.batches.length;
     result.aiUsage=out.batches;
     const scores=new Map(out.scores.map(score=>[score.key,score]));

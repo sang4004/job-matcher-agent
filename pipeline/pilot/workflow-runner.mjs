@@ -5,6 +5,7 @@ import { createSources } from "./workflow-sources.mjs";
 import { createNotion } from "./workflow-notion.mjs";
 import { createAgentAdapters, createScreenClient } from "./workflow-agents.mjs";
 import { ref, priority } from "./ranked-intake.mjs";
+import { createJobMatchAdapters, jobMatchSql } from "./job-match-handoff.mjs";
 import { progressFrame, runProgressDemo } from "./workflow-progress.mjs";
 
 export async function executeRequest({request,runId,dir,history,adapters,evidence,notion,now=Date.now(),progress=()=>{}}){
@@ -103,17 +104,40 @@ if(process.argv[1] && process.argv[1].endsWith("workflow-runner.mjs")){
   if(process.argv[2]==="--progress-demo"){
     await runProgressDemo(progress);
   } else try{
-    if(process.env.PILOT_WORKFLOW_ENABLED!=="1"||process.env.PILOT_LIVE_CALLS_APPROVED!=="yes")throw Error("disabled");
+    if(process.env.PILOT_WORKFLOW_ENABLED!=="1")throw Error("disabled");
     const configPath=process.env.PILOT_WORKFLOW_CONFIG;
     if(!configPath||!process.env.PILOT_WORKFLOW_RESULTS)throw Error("missing configuration");
     const config=JSON.parse((await readFile(configPath,"utf8")).replace(/^\uFEFF/,""));
-    if(config.liveMode!=="one-public-job")throw Error("live_mode_missing");
+    const readOnly=config.liveMode==="job-match-readonly";
+    const permitted=readOnly?process.env.PILOT_JOB_MATCH_APPROVED==="yes":
+      config.liveMode==="one-public-job"&&process.env.PILOT_LIVE_CALLS_APPROVED==="yes";
+    if(!permitted)throw Error("live_mode_missing");
     const dir=resolve(process.env.PILOT_WORKFLOW_RESULTS);
     const [role,phrase,runId]=process.argv.slice(2);
     const notion=createNotion({token:process.env.PILOT_NOTION_TOKEN,dataSourceId:config.notionDataSourceId});
     if(role==="--mark-shown"){
       const count=await acknowledgeRecommendation({notion,dir,runId:phrase});
       process.stdout.write(JSON.stringify({ok:true,count})+"\n");
+    } else if(readOnly) {
+      const request=entry(role,phrase);
+      const probe=role==="--job-match-preflight";
+      if(!probe&&request?.mode!=="search")throw Error("job_match_search_only");
+      const sql=jobMatchSql(process.env.JOB_MATCH_READONLY_DATABASE_URL);
+      const agents=probe?{}:await createAgentAdapters({codex:config.codex,claude:config.claude});
+      const adapters=createJobMatchAdapters({sql,reviewed:config.reviewedListings,agents});
+      if(probe){
+        await notion.poolReady();
+        const history=await notion.load();
+        const intake=await adapters.collect();
+        const scores=await adapters.reuseScreen(intake.jobs.map(job=>({key:ref(job.url)?.key})));
+        const known=new Set(history.flatMap(job=>[job.url,...(job.aliases??[])]).map(u=>ref(u)?.key).filter(Boolean));
+        process.stdout.write(JSON.stringify({ok:true,candidates:intake.jobs.length,
+          readyForReview:scores.filter(score=>!known.has(score.key)).length, paidCalls:0})+"\n");
+      }else{
+        const {message,results}=await executeRequest({request,runId,dir,
+          evidence:config.evidence,adapters,notion,progress});
+        process.stdout.write(JSON.stringify({ok:true,message,deliveryPending:results.deliveryPending})+"\n");
+      }
     } else {
       const request=entry(role,phrase);
       const probe=role==="--live-preflight";
@@ -144,6 +168,9 @@ if(process.argv[1] && process.argv[1].endsWith("workflow-runner.mjs")){
       single_search_only:"이번 실공고 시험은 탐색이의 찾아줘 한 건만 열려 있어요.",
       paid_pilot_used:"예약된 유료 검증 1회를 이미 시도했어요. 자동 재호출하지 않아요.",
       single_candidate_required:"실공고 1건 시험에는 상태 확인이 끝난 후보 1건만 넣어야 해요.",
+      job_match_readonly_missing:"Job Match 읽기 전용 연결이 아직 설정되지 않았어요. 새 분석은 호출하지 않았어요.",
+      job_match_readonly_unavailable:"Job Match 읽기 전용 결과를 확인할 수 없었어요. 새 분석으로 자동 전환하지 않았어요.",
+      job_match_search_only:"Job Match 결과 인계는 현재 탐색이의 찾아줘만 지원해요.",
       preview_not_armed:"Gemini Preview가 아직 활성화되지 않았어요. 유료 호출은 없었어요.",
       notion_pool_fields_missing:"노션의 후보 이력 필드가 준비되지 않아 모델 호출 전에 멈췄어요.",
       duplicate_request:"이 요청은 이미 처리했거나 실행 중단 후 확인을 기다리고 있어요.",

@@ -11,8 +11,13 @@
       "pilot/job-workflow-integration": false,
       "pilot/job-workflow-progress": false,
       "pilot/job-candidate-carryover": false,
-      "pilot/telegram-live-one": false
+      "pilot/telegram-live-one": false,
+      "pilot/job-match-readonly": false
     }
   },
-  "functions": { "api/job-pilot-screen.mjs": { "maxDuration": 40 } }
+  "functions": {
+    "api/job-pilot-screen.mjs": {
+      "maxDuration": 40
+    }
+  }
 }
