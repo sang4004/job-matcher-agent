@@ -1,0 +1,7 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "pilot/pipeline-config-preflight": false
+    }
+  }
+}

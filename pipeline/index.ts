@@ -6,6 +6,7 @@ import { RawJobSchema, type RawJob, type RunStats } from "../lib/types";
 import { analyzeJob } from "./ai/analyzer";
 import { screenJobs } from "./ai/screener";
 import { collect, parseSites } from "./collectors";
+import { validatePipelineEnv } from "./config";
 
 const env = (name: string, fallback: number) => Number(process.env[name] || fallback);
 
@@ -23,6 +24,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 async function main() {
+  validatePipelineEnv(process.env);
   const startedAt = new Date();
   const stats: RunStats = { collected: {}, collectErrors: {}, pool: 0, afterFilter: 0, afterDedupe: 0, screened: 0 };
   await setLatestRun({ status: "running", message: "공고 수집 중", stats: null, startedAt, finishedAt: null });
@@ -126,15 +128,17 @@ async function main() {
 
 main().catch(async (error) => {
   console.error("❌ 파이프라인 실패:", error);
-  try {
-    await setLatestRun({
-      status: "failed",
-      message: error instanceof Error ? error.message : String(error),
-      startedAt: new Date(),
-      finishedAt: new Date(),
-    });
-  } catch {
-    // DB 자체가 문제면 무시
+  if (process.env.DATABASE_URL?.trim()) {
+    try {
+      await setLatestRun({
+        status: "failed",
+        message: error instanceof Error ? error.message : String(error),
+        startedAt: new Date(),
+        finishedAt: new Date(),
+      });
+    } catch {
+      // Preserve the original failure if updating the dashboard fails.
+    }
   }
-  process.exit(1);
+  process.exitCode = 1;
 });
