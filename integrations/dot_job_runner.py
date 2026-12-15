@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from telegram_workflow_gate import Progress, _launch, bound_room, classify
+from telegram_workflow_gate import Progress, _launch, _mark_shown, bound_room, classify
 
 
 def _dot_id(message_id):
@@ -32,7 +32,7 @@ async def invoke(args):
     if not args.telegram:
         progress=Progress(chat_only,demo=args.demo)
         final=await _launch(root,role,prompt,_dot_id(args.request_id),progress,demo=args.demo)
-        print(json.dumps({"summary":final},ensure_ascii=False),flush=True)
+        print(json.dumps({"summary":final,"deliveryPending":getattr(final,"delivery_pending",False),"runId":_dot_id(args.request_id)},ensure_ascii=False),flush=True)
         return
     room=bound_room(args.receipt)
     bridge_path=Path(args.bridge).resolve(strict=True)
@@ -58,7 +58,13 @@ async def invoke(args):
             await reply.edit_text(progress.render(final),disable_web_page_preview=True)
         except Exception:
             transferred=False
-        print(json.dumps({"summary":final,"telegramFinalDelivered":transferred},ensure_ascii=False),flush=True)
+        marked=None
+        if transferred and not args.demo and getattr(final,"delivery_pending",False):
+            try:
+                marked=await _mark_shown(root,_dot_id(args.request_id))
+            except (OSError,ValueError,RuntimeError):
+                marked=False
+        print(json.dumps({"summary":final,"telegramFinalDelivered":transferred,"recommendationRecorded":marked},ensure_ascii=False),flush=True)
 
 
 def main():

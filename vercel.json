@@ -9,7 +9,8 @@
       "feat/telegram-job-pilot": false,
       "pilot/job-intake-priorities": false,
       "pilot/job-workflow-integration": false,
-      "pilot/job-workflow-progress": false
+      "pilot/job-workflow-progress": false,
+      "pilot/job-candidate-carryover": false
     }
   },
   "functions": { "api/job-pilot-screen.mjs": { "maxDuration": 40 } }

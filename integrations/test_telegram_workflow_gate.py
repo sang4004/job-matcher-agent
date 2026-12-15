@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
-from telegram_workflow_gate import Progress, classify, maybe_workflow, stage_line
+from telegram_workflow_gate import Progress, ResultText, classify, maybe_workflow, stage_line
 from dot_job_runner import _dot_id
 
 
@@ -79,6 +79,26 @@ class WorkflowGateTest(IsolatedAsyncioTestCase):
                     await maybe_workflow(update,"진행 테스트","탐색이",root,receipt)
                     self.assertTrue(run.await_args.kwargs["demo"])
                     self.assertIn("모의 진행 테스트",reply.edit_text.await_args.args[0])
+
+    async def test_acknowledges_only_after_final_message_is_confirmed(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory)
+            receipt=root/"fixture.json"
+            receipt.write_text(json.dumps({"fixture":True,"chat_id":-7}))
+            reply=NS(edit_text=AsyncMock(side_effect=TimeoutError("network")))
+            msg=NS(message_id=45,reply_text=AsyncMock(return_value=reply))
+            update=NS(effective_chat=NS(id=-7),message=msg)
+            result=ResultText("final")
+            result.delivery_pending=True
+            with patch.dict("os.environ",{"PILOT_WORKFLOW_ENABLED":"1","PILOT_LIVE_CALLS_APPROVED":"yes"}):
+                with patch("telegram_workflow_gate._launch",new_callable=AsyncMock,return_value=result):
+                    with patch("telegram_workflow_gate._mark_shown",new_callable=AsyncMock) as ack:
+                        with self.assertRaises(TimeoutError):
+                            await maybe_workflow(update,"찾아줘","탐색이",root,receipt)
+                        ack.assert_not_awaited()
+                        reply.edit_text.side_effect=None
+                        await maybe_workflow(update,"찾아줘","탐색이",root,receipt)
+                        ack.assert_awaited_once_with(root.resolve(),"tg-45")
 
     def test_dot_request_ids_stable_and_separate_from_telegram(self):
         self.assertEqual(_dot_id("Sentinel_demo"),_dot_id("Sentinel_demo"))

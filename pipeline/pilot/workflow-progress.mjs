@@ -5,7 +5,7 @@ export const STAGES = new Set([
  "draft_blocked","draft_verified","item_error","notion_started","notion_partial","notion_complete",
 ]);
 export function progressFrame(stage,count){
-  if(!STAGES.has(stage)||(count!==undefined&&(!Number.isInteger(count)||count<0||count>20)))return null;
+  if(!STAGES.has(stage)||(count!==undefined&&(!Number.isInteger(count)||count<0||count>40)))return null;
   return "JOB_PROGRESS "+JSON.stringify({stage,...(count===undefined?{}:{count})})+"\n";
 }
 export async function runProgressDemo(progress, write=(m)=>process.stdout.write(m)){

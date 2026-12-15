@@ -1,5 +1,5 @@
 import { collectSaramin } from "./saramin-provider.mjs";
-import { ref } from "./ranked-intake.mjs";
+import { MAX_PER_PLATFORM, PLATFORMS, ref } from "./ranked-intake.mjs";
 
 function reviewedIndex(rows,currentTime){
   const result=new Map();
@@ -33,23 +33,32 @@ export async function greenhouseBoard({board,company,enabled=false,request=fetch
   }catch{return {state:"unavailable",jobs:[]};}
 }
 export function createSources(config={}, deps={}){
-  const index=reviewedIndex(Array.isArray(config.reviewedListings)?config.reviewedListings:[],deps.now??Date.now());
+  const now=deps.now??Date.now();
+  const index=reviewedIndex(Array.isArray(config.reviewedListings)?config.reviewedListings:[],now);
   const request=deps.request??fetch;
   const lookup=async (url)=>{const key=ref(url)?.key;return index.has(key)?[index.get(key)]:[];};
   return {lookup, async collect(){
     const sourceStates={wanted:"manual_review_only",jobkorea:"awaiting_approved_feed",saramin:"not_configured",
       remember:"awaiting_approved_feed",groupby:"manual_review_only",company:"manual_review_only",zighang:"discovery_only"};
     const rows=[...index.values()];
+    const counts=new Map();
+    const curated=rows.filter(row=>{
+      const site=ref(row.url).platform;
+      if(!PLATFORMS.includes(site))return true;
+      const n=counts.get(site)??0;
+      counts.set(site,n+1);
+      return n<MAX_PER_PLATFORM;
+    });
     const enrich = (j) => {
       const prior = index.get(ref(j.url)?.key);
       if (!prior) return j;
       // Direct source's status overwrites older manual status, but won't erase reviewed facts.
-      return {...j,...prior,status:j.status};
+      return {...j,...prior,source:j.source??prior.source,status:j.status,checkedAt:new Date(now).toISOString()};
     };
-    const byKey = new Map(rows.map(j=>[ref(j.url)?.key,j]));
-    const swap = (jobs) => { for(const j of jobs){const key=ref(j.url)?.key;if(key)byKey.set(key,enrich(j));} };
+    const byKey = new Map(curated.map(j=>[ref(j.url)?.key,j]));
+    const swap = (jobs) => { for(const j of jobs){const key=ref(j.url)?.key;if(key)byKey.set(key,enrich({...j,checkedAt:new Date(now).toISOString()}));} };
     if(config.saramin?.approved&&deps.saraminKey){
-      const result=await collectSaramin({key:deps.saraminKey,approved:true,keyword:config.saramin.keyword,request});
+      const result=await collectSaramin({key:deps.saraminKey,approved:true,keyword:config.saramin.keyword,count:MAX_PER_PLATFORM,request});
       sourceStates.saramin=result.state;
       swap(result.jobs);
     }
@@ -58,6 +67,15 @@ export function createSources(config={}, deps={}){
       sourceStates["company:"+b.board]=result.state;
       swap(result.jobs);
     }
-    return {jobs:[...byKey.values()],sources:sourceStates};
+    const capped=new Map();
+    const jobs=[...byKey.values()].sort((a,b)=>(b.source==="Saramin Open API")-(a.source==="Saramin Open API"))
+      .filter(row=>{
+        const site=ref(row.url).platform;
+        if(!PLATFORMS.includes(site))return true;
+        const n=capped.get(site)??0;
+        capped.set(site,n+1);
+        return n<MAX_PER_PLATFORM;
+      });
+    return {jobs,sources:sourceStates};
   }};
 }

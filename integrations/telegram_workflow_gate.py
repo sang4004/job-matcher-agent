@@ -64,7 +64,7 @@ def stage_line(raw):
         if not label:
             return None
         if "{n}" in label:
-            if type(count) is not int or not 0 <= count <= 20:
+            if type(count) is not int or not 0 <= count <= 40:
                 return None
             return label.format(n=count)
         return label if count is None else None
@@ -98,17 +98,42 @@ class Progress:
                 pass
 
 
+class ResultText(str):
+    pass
+
+
+def _worker_env(demo):
+    allow = {"PATH","SYSTEMROOT","WINDIR","USERPROFILE","HOME","LOCALAPPDATA","APPDATA","TEMP","TMP","COMSPEC","PATHEXT"}
+    if not demo:
+        allow |= {"PILOT_WORKFLOW_ENABLED","PILOT_LIVE_CALLS_APPROVED","PILOT_WORKFLOW_CONFIG","PILOT_WORKFLOW_RESULTS",
+            "PILOT_NOTION_TOKEN","PILOT_SARAMIN_ACCESS_KEY","PILOT_BRIDGE_TOKEN","PILOT_PREVIEW_AUTOMATION_SECRET"}
+    return {k:v for k,v in os.environ.items() if k.upper() in allow}
+
+
+async def _mark_shown(repo,run_id):
+    node=shutil.which("node")
+    if not node:
+        return False
+    script=repo/"pipeline"/"pilot"/"workflow-runner.mjs"
+    proc=await asyncio.create_subprocess_exec(node,str(script),"--mark-shown",run_id,cwd=repo,env=_worker_env(False),
+        stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    try:
+        out,_=await asyncio.wait_for(proc.communicate(),timeout=30)
+        return proc.returncode==0 and json.loads(out).get("ok") is True
+    except (OSError,ValueError,asyncio.TimeoutError):
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        return False
+
+
 async def _launch(repo, role, prompt, run_id, progress, *, demo=False):
     node = shutil.which("node")
     if not node:
         raise RuntimeError("node missing")
     script = repo / "pipeline" / "pilot" / "workflow-runner.mjs"
     # Demo cannot inherit any service credentials or invoke the real workflow entry.
-    allow = {"PATH","SYSTEMROOT","WINDIR","USERPROFILE","HOME","LOCALAPPDATA","APPDATA","TEMP","TMP","COMSPEC","PATHEXT"}
-    if not demo:
-        allow |= {"PILOT_WORKFLOW_ENABLED","PILOT_LIVE_CALLS_APPROVED","PILOT_WORKFLOW_CONFIG","PILOT_WORKFLOW_RESULTS",
-            "PILOT_NOTION_TOKEN","PILOT_SARAMIN_ACCESS_KEY","PILOT_BRIDGE_TOKEN","PILOT_PREVIEW_AUTOMATION_SECRET"}
-    env = {k:v for k,v in os.environ.items() if k.upper() in allow}
+    env = _worker_env(demo)
     args = ["--progress-demo"] if demo else [role,prompt,run_id]
     proc = await asyncio.create_subprocess_exec(node,str(script),*args,cwd=repo,env=env,
         stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
@@ -130,7 +155,9 @@ async def _launch(repo, role, prompt, run_id, progress, *, demo=False):
     payload = json.loads(result)
     if not isinstance(payload.get("message"),str):
         raise RuntimeError("message unavailable")
-    return payload["message"][:3000]
+    message=ResultText(payload["message"][:3000])
+    message.delivery_pending=payload.get("ok") is True and payload.get("deliveryPending") is True
+    return message
 
 
 def bound_room(receipt):
@@ -176,4 +203,10 @@ async def maybe_workflow(update, prompt, role, repo, fixture_receipt=None):
         except (OSError,ValueError,RuntimeError,asyncio.TimeoutError):
             message = "실행을 완료하지 못했어요. 자동으로 재시도하지 않았어요."
         await render(progress.render(message))
+        if not demo and getattr(message,"delivery_pending",False):
+            try:
+                await _mark_shown(root,f"tg-{mid}")
+            except (OSError,ValueError,RuntimeError):
+                # A reserved but uncertain delivery stays suppressed until reconciled.
+                pass
     return True

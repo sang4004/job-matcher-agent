@@ -7,7 +7,7 @@ import { createScreenHandler,BRANCH } from "../../api/job-pilot-screen.mjs";
 import { createNotion } from "./workflow-notion.mjs";
 import { createSources, greenhouseBoard } from "./workflow-sources.mjs";
 import { entry,runWorkflow } from "./workflow.mjs";
-import { executeRequest } from "./workflow-runner.mjs";
+import { executeRequest, acknowledgeRecommendation } from "./workflow-runner.mjs";
 import { ref } from "./ranked-intake.mjs";
 import { progressFrame } from "./workflow-progress.mjs";
 
@@ -28,7 +28,7 @@ function job(id,site="wanted",options={}){
 const fakeJson=(x,status=200)=>new Response(JSON.stringify(x),{status});
 const sample = key=>({key,title:"sample",company:"company",terms:"React",location:"서울",seniority:"3년",priority:"1순위"});
 
-test("20/5 full flow: keys absent, 4 applied excluded, same listing across sources, real-stage bounds",async()=>{
+test("40/4 full flow: keys absent, 4 applied excluded, same listing across sources, real-stage bounds",async()=>{
   const history=[1,2,3,4].map(n=>({...job(n),status:"지원 완료"}));
   const all=[...history.map(x=>({...x,status:"open",url:x.url+"?track=1"}))];
   for(const [i,site] of ["wanted","jobkorea","remember","company","groupby"].entries()){
@@ -55,20 +55,20 @@ test("20/5 full flow: keys absent, 4 applied excluded, same listing across sourc
     const {results,message}=await executeRequest(input);
     assert.equal(results.alreadyApplied,4);
     assert.equal(results.perPlatform.saramin,0);
-    assert.equal(results.supplemental.company+results.supplemental.groupby,5);
-    assert.equal(results.firstPassCount,20);
-    assert.equal(results.items.length,5);
+    assert.equal(results.supplemental.company+results.supplemental.groupby,16);
+    assert.equal(results.firstPassCount,40);
+    assert.equal(results.items.length,4);
     assert.ok(results.duplicateCount>=1);
-    assert.deepEqual(observed,{screen:1,review:5,draft:2,final:2,stored:5});
+    assert.deepEqual(observed,{screen:2,review:4,draft:2,final:2,stored:40});
     assert.equal(results.items.filter(x=>x.draftState==="verified").length,1);
     assert.ok(!message.includes("개인초안"));
     const privateResult=JSON.parse(await readFile(join(dir,"tg-987.json"),"utf8"));
     assert.equal(privateResult.items[0].draft,"개인초안_그룹에보내지않음");
     await assert.rejects(()=>executeRequest(input),/duplicate_request/);
-    assert.equal(observed.screen,1);
+    assert.equal(observed.screen,2);
     assert.deepEqual(marks.slice(0,5),[["history_started",undefined],["collect_started",undefined],
-      ["intake_ready",20],["screen_started",20],["screen_complete",5]]);
-    assert.deepEqual(marks.at(-1),["notion_complete",5]);
+      ["intake_ready",40],["screen_started",40],["screen_complete",4]]);
+    assert.deepEqual(marks.at(-1),["notion_complete",40]);
     assert.ok(marks.every(([s,n])=>progressFrame(s,n)));
     assert.equal(progressFrame("secret"), null);
     assert.equal(progressFrame("review_started",999), null);
@@ -148,4 +148,97 @@ test("approved company feed hits only official endpoint; curated Groupby is supp
   assert.equal(r.jobs.length,2);assert.equal(r.jobs[1].roleVerified,false);
   assert.equal(r.sources.saramin,"not_configured");
   assert.equal(ref(r.jobs[1].url).key,"company:greenhouse:sample:12");
+});
+
+test("two rounds persist all ten, show four once, carry remaining, and respect a manual selection",async()=>{
+  const ds="437afbfc-cc56-8192-b10d-000b3b4b7818";
+  const properties={"추천 후보 스냅샷":{type:"rich_text"},"마지막 1차 분석일":{type:"date"},"마지막 추천 표시일":{type:"date"}};
+  const pages=[];
+  const newPage=(properties)=>{const id="11111111-1111-1111-1111-"+String(pages.length+1).padStart(12,"0");
+    const page={id,url:"https://app.notion.com/p/"+id,properties};pages.push(page);return page;};
+  const findKey=(key)=>pages.find(x=>x.properties["공고 식별 키"].rich_text[0].text.content===key);
+  const fields=(page)=>page.properties;
+  let round=1;
+  const network=async(url,opts)=>{
+    if(opts.method==="GET"&&url.endsWith(ds))return fakeJson({properties});
+    const body=JSON.parse(opts.body);
+    if(url.endsWith("/query"))return fakeJson({results:pages,has_more:false});
+    if(opts.method==="PATCH"){
+      const page=pages.find(x=>url.endsWith(x.id));assert.ok(page);
+      Object.assign(page.properties,body.properties);
+      return fakeJson(page);
+    }
+    return fakeJson(newPage(body.properties));
+  };
+  const notion=createNotion({token:"not-used",dataSourceId:ds,request:network});
+  const now=Date.parse("2026-12-15T02:30:00Z");
+  const reviewed=[];
+  const adapters={
+    collect:async()=>({jobs:round===1?Array.from({length:10},(_,i)=>job(i+21)):
+      [job(41,"jobkorea"),job(42,"jobkorea"),job(22,"remember",{company:"테스트 회사 22",aliases:[job(22).url]}),
+       job(21),job(27,"wanted",{status:"closed"})]}),
+    screen:async jobs=>({scores:jobs.map(j=>({key:j.key,score:100-Number(j.key.split(":").at(-1)),mandatoryFit:"yes"})),usage:{calls:1}}),
+    review:async job=>{reviewed.push(job.key);return {decision:"recommend",mandatoryFit:"yes",reason:"가상 근거",evidenceIds:["A"]};},
+    draft:async()=>({text:"가상 초안"}),finalCheck:async()=>({approved:true,issues:[]})
+  };
+  const dir=await mkdtemp(join(tmpdir(),"carry-rounds-"));
+  try{
+    const input={request:{mode:"search"},dir,adapters,evidence,notion};
+    const one=await executeRequest({...input,runId:"tg-round-one",now});
+    assert.equal(pages.length,10);
+    assert.deepEqual(one.results.reviewQueue,["wanted:21","wanted:22","wanted:23","wanted:24"]);
+    assert.equal(fields(findKey("wanted:21"))["마지막 추천 표시일"],undefined);
+    assert.equal(fields(findKey("wanted:29"))["마지막 1차 분석일"].date.start,"2026-12-15");
+    // Simulate the visible Telegram edit succeeding only after the pending rows were safely saved.
+    assert.equal(await acknowledgeRecommendation({notion,dir,runId:"tg-round-one"}),4);
+    assert.equal(await acknowledgeRecommendation({notion,dir,runId:"tg-round-one"}),0);
+    assert.ok(fields(findKey("wanted:22"))["마지막 추천 표시일"].date.start);
+    fields(findKey("wanted:21"))["지원 상태"]={select:{name:"지원 예정"}};
+    const selectedMark=JSON.stringify(fields(findKey("wanted:21"))["지원 상태"]);
+    const priorSnapshot=JSON.parse(fields(findKey("wanted:29"))["추천 후보 스냅샷"].rich_text.map(x=>x.text.content).join(""));
+    round=2;
+    reviewed.length=0;
+    const two=await executeRequest({...input,runId:"tg-round-two",now:now+60*60*1000});
+    assert.deepEqual(reviewed,["wanted:25","wanted:26","wanted:28","wanted:29"]);
+    assert.equal(two.results.reusedCount,5);
+    assert.equal(fields(findKey("wanted:27"))["모집 상태"].select.name,"마감");
+    const afterSnapshot=JSON.parse(fields(findKey("wanted:29"))["추천 후보 스냅샷"].rich_text.map(x=>x.text.content).join(""));
+    assert.equal(afterSnapshot.snapshot.checkedAt,priorSnapshot.snapshot.checkedAt);
+    assert.match(two.message,/테스트 회사 25/);
+    assert.doesNotMatch(two.message,/테스트 회사 (21|22|23|24|27)/);
+    assert.equal(JSON.stringify(fields(findKey("wanted:21"))["지원 상태"]),selectedMark);
+    const history=await notion.load();
+    assert.equal(history.filter(x=>x.pool?.pendingRun==="tg-round-two").length,4);
+    assert.equal(history.filter(x=>x.pool?.recommendedOn).length,4);
+    assert.equal(await acknowledgeRecommendation({notion,dir,runId:"tg-round-two"}),4);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test("stale unsent candidates need fresh source confirmation; unacknowledged or rejected rows do not reappear", async()=>{
+  const initial=job(55);
+  const now=Date.parse("2026-12-20T02:30:00Z");
+  const old={...initial,status:"검토 중",pool:{snapshot:{...initial,checkedAt:"2026-12-15T02:30:00Z"}}};
+  const source=async jobs=>(await runWorkflow({now,history:[old],request:{mode:"search"},evidence,adapters:{
+    collect:async()=>({jobs}),screen:async batch=>({scores:batch.map(j=>({key:j.key,score:90,mandatoryFit:"yes"}))}),
+    review:async()=>({decision:"hold"})
+  }})).firstPassCount;
+  assert.equal(await source([]),0);
+  assert.equal(await source([{...initial,checkedAt:new Date(now).toISOString()}]),1);
+  old.pool.pendingRun="tg-unacknowledged";
+  assert.equal(await source([initial]),0);
+  old.pool.pendingRun=null;
+  old.status="제외";
+  assert.equal(await source([initial]),0);
+});
+
+test("missing Notion pool properties block work before any provider or model call",async()=>{
+  const notion=createNotion({token:"not-used",dataSourceId:"437afbfc-cc56-8192-b10d-000b3b4b7818",request:async(_url,opts)=>{
+    assert.equal(opts.method,"GET");
+    return fakeJson({properties:{}});
+  }});
+  const dir=await mkdtemp(join(tmpdir(),"pool-preflight-"));
+  try{
+    await assert.rejects(()=>executeRequest({request:{mode:"search"},runId:"schema-missing",dir,notion,evidence,
+      adapters:{collect:async()=>assert.fail("paid path must not start")}}),/notion_pool_fields_missing/);
+  }finally{await rm(dir,{recursive:true,force:true});}
 });

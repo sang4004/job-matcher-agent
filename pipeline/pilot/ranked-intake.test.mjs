@@ -33,15 +33,15 @@ test("platform IDs are canonical, ads and untrusted domains are rejected",()=>{
   assert.equal(ref("https://www.wanted.co.kr.evil.example/wd/9"),null);
   assert.equal(ref("https://www.wanted.co.kr/wdlist/518/669"),null);
 });
-test("caps to 5 per source, 20 total, higher priority wins even at lower score",()=>{
-  const jobs=Object.keys(urlBy).flatMap((site,k)=>Array.from({length:7},(_,i)=>row(Number(""+(k+1)+(i+1)),{site,
+test("caps to 10 per source, 40 total, higher priority wins even at lower score",()=>{
+  const jobs=Object.keys(urlBy).flatMap((site,k)=>Array.from({length:12},(_,i)=>row(Number(""+(k+1)+(i+1)),{site,
     min:i%3===0?30:55,max:i%3===0?49:70,role:i%3===1?"fde":"product"})));
   const out=plan({jobs,history:[]});
-  assert.equal(out.shortlist.length,20);
-  assert.deepEqual(Object.values(out.perPlatform),[5,5,5,5]);
+  assert.equal(out.shortlist.length,40);
+  assert.deepEqual(Object.values(out.perPlatform),[10,10,10,10]);
   const scores=out.shortlist.map(r=>({key:r.key,score:r.rank===1?55:95,mandatoryFit:"yes"}));
   const top=pickDeep(out.shortlist,scores);
-  assert.equal(top.length,5);
+  assert.equal(top.length,4);
   assert.ok(top.every(j=>j.rank===1));
 });
 test("applied job stays excluded across tracking URL and cross-post; different roles preserved",()=>{

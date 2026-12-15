@@ -1,7 +1,7 @@
 export const PLATFORMS = ["wanted", "jobkorea", "saramin", "remember"];
-export const MAX_FIRST_PASS = 20;
-export const MAX_PER_PLATFORM = 5;
-export const MAX_DEEP = 5;
+export const MAX_FIRST_PASS = 40;
+export const MAX_PER_PLATFORM = 10;
+export const MAX_DEEP = 4;
 
 const norm = (v) => typeof v === "string" ? v.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") : "";
 const company = (v) => norm(String(v ?? "").normalize("NFKC").replace(/\(주\)|주식회사/gu, ""));
@@ -51,27 +51,46 @@ const corroboration = (a,b) => {
 };
 const references = (j) => [...new Set([j.url, ...(j.aliases ?? [])].map(ref).filter(Boolean).map(r => r.key))];
 const CLOSED = new Set(["지원 완료","접수","면접 진행","합격","불합격","응답 대기"]);
-export function plan({ jobs, history, supplemental = false }) {
+const MANUAL_END = new Set(["지원 예정","지원 검토 중","보류","제외"]);
+export const FRESH_FOR = 72*60*60*1000;
+function canReconsider(row) {
+  const pool=row?.pool;
+  const key=ref(row.url)?.key;
+  return Boolean(key && pool?.snapshot?.status==="open" && !pool.recommendedOn && !pool.pendingRun &&
+    !CLOSED.has(row.status) && !MANUAL_END.has(row.status) &&
+    !["hold","skip"].includes(pool.review) && ref(pool.snapshot.url)?.key===key);
+}
+function freshSnapshot(row,now) {
+  const age=now-Date.parse(row.pool.snapshot.checkedAt??"");
+  return age>=0 && age<=FRESH_FOR;
+}
+export function plan({ jobs, history, supplemental = false, reuse = false, now = Date.now() }) {
   if (!Array.isArray(jobs) || !Array.isArray(history)) throw new TypeError("jobs and history arrays required");
   const perPlatform = Object.fromEntries(PLATFORMS.map(x=>[x,0]));
   const supplementCount = { company: 0, groupby: 0 };
   const deferred = [], excluded = [], duplicateLinks = [], shortlist = [], linked = [], eligible = [];
   const known = history.map(job => ({
-    job, fp:fingerprint(job), ids:new Set([...references(job), ...(job.keys ?? [])]),
+    job, fp:fingerprint(job), ids:new Set([...references(job), ...(job.keys ?? [])]), reusable:reuse&&canReconsider(job),
   }));
-  const incoming = jobs.map((j,i) => ({j, source:ref(j.url), p:priority(j), i}));
+  const fetchedKeys=new Set(jobs.flatMap(references));
+  const knownClosed=new Set(jobs.filter(j=>j.status==="closed").flatMap(references));
+  const fetchedTitles=new Set(jobs.map(fingerprint).filter(Boolean));
+  const carry=known.filter(k=>k.reusable&&freshSnapshot(k.job,now)&&!fetchedTitles.has(k.fp)&&![...k.ids].some(id=>fetchedKeys.has(id)))
+    .map(k=>({...k.job.pool.snapshot,aliases:[...(k.job.aliases??[]),...(k.job.pool.snapshot.aliases??[])],carry:true}));
+  const incoming = [...jobs,...carry].map((j,i) => ({j, source:ref(j.url), p:priority(j), i}));
   incoming.sort((a,b) => ((a.p.rank ?? 9) - (b.p.rank ?? 9)) || a.i - b.i);
   for (const item of incoming) {
     const { j, source, p } = item;
     const fp = fingerprint(j);
     if (!source || !(PLATFORMS.includes(source.platform) || supplemental && ["company","groupby"].includes(source.platform)) || !fp) {deferred.push({job:j,reason:"출처 또는 공고 식별 확인 필요"});continue;}
     const ids = references(j);
+    if(j.status==="closed" || ids.some(id=>knownClosed.has(id))) {excluded.push({job:j,reason:"마감 또는 필수 조건 미충족"});continue;}
     const exact = known.find(k => ids.some(id => k.ids.has(id)));
-    if (exact) {
+    if (exact && !exact.reusable) {
       excluded.push({job:j,reason:CLOSED.has(exact.job.status) ? "이미 지원" : "기존 기록"});
       continue;
     }
-    const sameTitle = known.filter(k=>k.fp === fp);
+    const sameTitle = known.filter(k=>!k.reusable && k.fp === fp);
     const supported = sameTitle.find(k=>corroboration(k.job,j));
     if (supported || sameTitle.some(k=>CLOSED.has(k.job.status))) {
       deferred.push({job:j,reason:"기존 공고와 동일 가능성 확인 필요"});
@@ -83,26 +102,42 @@ export function plan({ jobs, history, supplemental = false }) {
     if (peer) {
       for (const id of ids) peer.ids.add(id);
       duplicateLinks.push({url:j.url, into:peer.job.url});
+      // Keep all corroborated platform identifiers for subsequent runs.
+      peer.links.push(j.url,...(j.aliases??[]));
       continue;
     }
     if (peers.length) {deferred.push({job:j,reason:"같은 회사·직무의 별도 공고인지 확인 필요"});continue;}
     if (j.status === "closed" || j.mandatoryFit === "no") {excluded.push({job:j,reason:"마감 또는 필수 조건 미충족"});continue;}
     if (j.status !== "open" || !p.eligible) {deferred.push({job:j,reason:!p.eligible ? p.label : "모집 상태 또는 필수 조건 확인 필요"});continue;}
-    linked.push({job:j,fp,ids:new Set(ids)});
-    eligible.push({ key:source.key, platform:source.platform, priority:p.label, rank:p.rank, job:j });
+    const links=[...(j.aliases??[]),...(exact?.job.aliases??[])];
+    linked.push({job:j,fp,ids:new Set(ids),links});
+    eligible.push({ key:source.key, platform:source.platform, priority:p.label, rank:p.rank, job:j,
+      existing:exact?.job ?? null,
+      previouslySeen:Boolean(exact?.reusable || j.carry === true), aliases:links });
   }
-  for (const row of eligible.filter(x => PLATFORMS.includes(x.platform))) {
-    if (perPlatform[row.platform] >= MAX_PER_PLATFORM || shortlist.length >= MAX_FIRST_PASS) continue;
-    perPlatform[row.platform]++;
-    shortlist.push(row);
+  for (const platform of PLATFORMS) {
+    const all=eligible.filter(row=>row.platform===platform);
+    for(const rank of [1,2,3]) {
+      const current=all.filter(row=>row.rank===rank&&!row.job.carry);
+      const carry=all.filter(row=>row.rank===rank&&row.job.carry);
+      // Alternate equal-priority carried and fresh records; neither category is crowded out by arrival order.
+      for(let i=0;i<Math.max(current.length,carry.length);i++){
+        for(const row of [current[i],carry[i]]) {
+          if(!row||perPlatform[platform]>=MAX_PER_PLATFORM||shortlist.length>=MAX_FIRST_PASS)continue;
+          perPlatform[platform]++;
+          shortlist.push(row);
+        }
+      }
+    }
   }
   for (const row of eligible.filter(x => !PLATFORMS.includes(x.platform))) {
     if (shortlist.length >= MAX_FIRST_PASS) break;
+    if(supplementCount[row.platform]>=MAX_PER_PLATFORM)continue;
     supplementCount[row.platform]++;
     shortlist.push(row);
   }
   shortlist.sort((a,b)=>a.rank-b.rank);
-  return {shortlist, perPlatform, supplementCount, excluded, deferred, duplicateLinks, deepLimit:MAX_DEEP};
+  return {shortlist, perPlatform, supplementCount, excluded, deferred, duplicateLinks, deepLimit:MAX_DEEP, confirmedClosed:[...knownClosed]};
 }
 
 export function pickDeep(shortlist, scores) {

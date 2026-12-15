@@ -1,4 +1,4 @@
-import { plan, pickDeep, ref } from "./ranked-intake.mjs";
+import { MAX_FIRST_PASS, MAX_DEEP, plan, pickDeep, ref } from "./ranked-intake.mjs";
 
 export function entry(role, message) {
   const terms = String(message ?? "").trim().split(/\s+/);
@@ -32,7 +32,39 @@ function safeDecision(review) {
   return ["recommend","hold","skip"].includes(review?.decision)?review.decision:"hold";
 }
 
-export async function runWorkflow({request, history, evidence, adapters, progress = () => {}}) {
+const SCREEN_BATCH = 20;
+const validScore = (x, keys) => keys.has(x?.key) && Number.isInteger(x.score) &&
+  x.score>=0 && x.score<=100 && ["yes","unknown","no"].includes(x.mandatoryFit);
+const byteSize = (x) => Buffer.byteLength(JSON.stringify(x), "utf8");
+async function screenBatches(entries, evidence, screen) {
+  const scores=new Map(), batches=[];
+  // Keep the existing guarded Preview contract: at most 20 per request, 2 requests per run.
+  for(let begin=0;begin<entries.length;begin+=SCREEN_BATCH){
+    let jobs=entries.slice(begin,begin+SCREEN_BATCH).map(publicPacket).map(x=>({...x,terms:x.terms.slice(0,1100)}));
+    for (const limit of [640,320,160,0]) {
+      if(byteSize({jobs,evidence})<=35000)break;
+      jobs=jobs.map(x=>({...x,terms:x.terms.slice(0,limit),title:x.title.slice(0,120),
+        company:x.company.slice(0,80),location:x.location.slice(0,55),seniority:x.seniority.slice(0,55)}));
+    }
+    if(byteSize({jobs,evidence})>35000)throw Error("first pass context too large");
+    const out=await screen(jobs,evidence);
+    if(!Array.isArray(out?.scores))throw Error("missing screening result");
+    const keys=new Set(jobs.map(x=>x.key));
+    for(const x of out.scores)if(validScore(x,keys)&&!scores.has(x.key))scores.set(x.key,x);
+    batches.push(out.usage??null);
+  }
+  return {scores:[...scores.values()],batches};
+}
+function snapshot(item, now) {
+  const {job}=item;
+  return {url:job.url,company:job.company.slice(0,120),title:job.title.slice(0,180),
+    location:String(job.location??"").slice(0,120),seniority:String(job.seniority??"").slice(0,120),
+    terms:String(job.terms??"").slice(0,1100),size:job.size,role:job.role,roleVerified:true,
+    roleSourceUrl:job.roleSourceUrl,status:"open",aliases:[...new Set(item.aliases)].filter(ref).slice(0,12),
+    checkedAt:item.job.checkedAt??new Date(now).toISOString()};
+}
+
+export async function runWorkflow({request, history, evidence, adapters, now = Date.now(), progress = () => {}}) {
   if (!["search","link"].includes(request?.mode)) throw Error("invalid mode");
   if (!Array.isArray(history)) throw Error("history must be loaded before any work");
   const proof=evidenceFrom(evidence);
@@ -48,22 +80,23 @@ export async function runWorkflow({request, history, evidence, adapters, progres
     if(!requested || intake.jobs.length>1 || intake.jobs.some(j=>ref(j.url)?.key!==requested))
       throw Error("linked listing was not authorized");
   }
-  const proposed=plan({jobs:intake.jobs,history,supplemental:true});
+  const proposed=plan({jobs:intake.jobs,history,supplemental:true,reuse:request.mode==="search",now});
   const usage={firstPassCalls:0,deepChecks:0,draftCalls:0,finalChecks:0};
   const result={mode:request.mode,sources:intake.sources ?? {},perPlatform:proposed.perPlatform,
     supplemental:proposed.supplementCount,firstPassCount:proposed.shortlist.length,
-    missingCount:request.mode==="search"?20-proposed.shortlist.length:0,alreadyApplied:proposed.excluded.filter(x=>x.reason==="이미 지원").length,
-    deferredCount:proposed.deferred.length,duplicateCount:proposed.duplicateLinks.length,items:[],usage};
+    missingCount:request.mode==="search"?MAX_FIRST_PASS-proposed.shortlist.length:0,alreadyApplied:proposed.excluded.filter(x=>x.reason==="이미 지원").length,
+    deferredCount:proposed.deferred.length,duplicateCount:proposed.duplicateLinks.length,items:[],catalog:[],confirmedClosed:proposed.confirmedClosed,reusedCount:proposed.shortlist.filter(x=>x.previouslySeen).length,usage};
   progress("intake_ready",proposed.shortlist.length);
   if (!proposed.shortlist.length) return result;
-  const firstPassPackets=proposed.shortlist.map(publicPacket).map(x=>({...x,terms:x.terms.slice(0,1100)}));
   let queue=proposed.shortlist;
   if(request.mode==="search"){
-    usage.firstPassCalls=1;
     progress("screen_started",proposed.shortlist.length);
-    const out=await adapters.screen(firstPassPackets, [...proof.values()].slice(0,8));
-    if(!Array.isArray(out?.scores)) throw Error("missing screening result");
-    result.aiUsage=out.usage ?? null;
+    const out=await screenBatches(proposed.shortlist,[...proof.values()].slice(0,8),adapters.screen);
+    usage.firstPassCalls=out.batches.length;
+    result.aiUsage=out.batches;
+    const scores=new Map(out.scores.map(score=>[score.key,score]));
+    result.catalog=proposed.shortlist.map(row=>({key:row.key,url:row.job.url,company:row.job.company,title:row.job.title,
+      priority:row.priority,aliases:row.aliases,snapshot:snapshot(row,now),analysis:scores.get(row.key)??null}));
     queue=pickDeep(proposed.shortlist,out.scores);
     progress("screen_complete",queue.length);
   }
@@ -72,7 +105,7 @@ export async function runWorkflow({request, history, evidence, adapters, progres
     const number=index+1;
     const packet=publicPacket(item);
     const output={key:item.key,company:packet.company,title:packet.title,priority:item.priority,url:item.job.url,
-      aliases:proposed.duplicateLinks.filter(x=>x.into===item.job.url).map(x=>x.url),
+      aliases:[...new Set(item.aliases)],
       decision:"hold",draftState:"not_started"};
     result.items.push(output);
     try {
@@ -118,7 +151,11 @@ export function telegramSummary(result, id) {
   const lines=["공고 검토 결과 ("+id+")","1차 대상 "+result.firstPassCount+"건 · 심층 "+result.items.length+"건"];
   if(result.alreadyApplied) lines.push("이미 지원한 공고 "+result.alreadyApplied+"건 제외");
   if(result.missingCount) lines.push("부족한 "+result.missingCount+"건은 억지로 채우지 않았어요.");
-  for(const item of result.items.slice(0,5)) {
+  if(result.reusedCount) lines.push("이전 회차 후보 "+result.reusedCount+"건 재비교");
+  const shown=result.mode==="search"?result.items.filter(item=>item.decision==="recommend"):result.items;
+  const stopped=result.items.length-shown.length;
+  if(stopped)lines.push("심층 보류·제외 "+stopped+"건은 신규 추천에서 빼뒀어요.");
+  for(const item of shown.slice(0,MAX_DEEP)) {
     const label={"recommend":"지원 추천","hold":"보류","skip":"제외"}[item.decision];
     lines.push(label+" · "+item.company.replace(/\s+/g," ").slice(0,60)+" "+item.title.replace(/\s+/g," ").slice(0,100));
     if(item.notionUrl) lines.push(item.notionUrl);
