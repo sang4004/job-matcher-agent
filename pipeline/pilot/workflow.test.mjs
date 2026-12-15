@@ -9,6 +9,7 @@ import { createSources, greenhouseBoard } from "./workflow-sources.mjs";
 import { entry,runWorkflow } from "./workflow.mjs";
 import { executeRequest } from "./workflow-runner.mjs";
 import { ref } from "./ranked-intake.mjs";
+import { progressFrame } from "./workflow-progress.mjs";
 
 const evidence=[{id:"A",fact:"개인 문서에서 선별한 가상 React 제품 운영 근거"}];
 const makers={
@@ -35,6 +36,7 @@ test("20/5 full flow: keys absent, 4 applied excluded, same listing across sourc
   }
   all.push({...job(100,"remember"),aliases:[job(100).url]});
   const observed={screen:0,review:0,draft:0,final:0,stored:0};
+  const marks=[];
   const adapters={
     collect:async()=>({jobs:all,sources:{saramin:"not_configured"}}),
     lookup:async()=>{throw Error("link path not expected");},
@@ -49,7 +51,7 @@ test("20/5 full flow: keys absent, 4 applied excluded, same listing across sourc
   const dir=await mkdtemp(join(tmpdir(),"workflow-e2e-"));
   try{
     const notion={load:async()=>history,store:async(item)=>{observed.stored++; return {notionUrl:"https://notion.so/sample-"+observed.stored,created:true};}};
-    const input={request:{mode:"search"},runId:"tg-987",dir,evidence,adapters,notion};
+    const input={request:{mode:"search"},runId:"tg-987",dir,evidence,adapters,notion,progress:(s,n)=>marks.push([s,n])};
     const {results,message}=await executeRequest(input);
     assert.equal(results.alreadyApplied,4);
     assert.equal(results.perPlatform.saramin,0);
@@ -64,6 +66,12 @@ test("20/5 full flow: keys absent, 4 applied excluded, same listing across sourc
     assert.equal(privateResult.items[0].draft,"개인초안_그룹에보내지않음");
     await assert.rejects(()=>executeRequest(input),/duplicate_request/);
     assert.equal(observed.screen,1);
+    assert.deepEqual(marks.slice(0,5),[["history_started",undefined],["collect_started",undefined],
+      ["intake_ready",20],["screen_started",20],["screen_complete",5]]);
+    assert.deepEqual(marks.at(-1),["notion_complete",5]);
+    assert.ok(marks.every(([s,n])=>progressFrame(s,n)));
+    assert.equal(progressFrame("secret"), null);
+    assert.equal(progressFrame("review_started",999), null);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
 test("direct link never calls search, screen, or writer when verifier holds",async()=>{

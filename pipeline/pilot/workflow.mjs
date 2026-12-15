@@ -32,12 +32,13 @@ function safeDecision(review) {
   return ["recommend","hold","skip"].includes(review?.decision)?review.decision:"hold";
 }
 
-export async function runWorkflow({request, history, evidence, adapters}) {
+export async function runWorkflow({request, history, evidence, adapters, progress = () => {}}) {
   if (!["search","link"].includes(request?.mode)) throw Error("invalid mode");
   if (!Array.isArray(history)) throw Error("history must be loaded before any work");
   const proof=evidenceFrom(evidence);
   if (!proof.size) throw Error("private evidence is required");
 
+  progress(request.mode === "search" ? "collect_started" : "lookup_started");
   const intake = request.mode === "search"
     ? await adapters.collect()
     : { jobs: await adapters.lookup(request.url), sources: { direct: "checked" } };
@@ -53,18 +54,22 @@ export async function runWorkflow({request, history, evidence, adapters}) {
     supplemental:proposed.supplementCount,firstPassCount:proposed.shortlist.length,
     missingCount:request.mode==="search"?20-proposed.shortlist.length:0,alreadyApplied:proposed.excluded.filter(x=>x.reason==="이미 지원").length,
     deferredCount:proposed.deferred.length,duplicateCount:proposed.duplicateLinks.length,items:[],usage};
+  progress("intake_ready",proposed.shortlist.length);
   if (!proposed.shortlist.length) return result;
   const firstPassPackets=proposed.shortlist.map(publicPacket).map(x=>({...x,terms:x.terms.slice(0,1100)}));
   let queue=proposed.shortlist;
   if(request.mode==="search"){
     usage.firstPassCalls=1;
+    progress("screen_started",proposed.shortlist.length);
     const out=await adapters.screen(firstPassPackets, [...proof.values()].slice(0,8));
     if(!Array.isArray(out?.scores)) throw Error("missing screening result");
     result.aiUsage=out.usage ?? null;
     queue=pickDeep(proposed.shortlist,out.scores);
+    progress("screen_complete",queue.length);
   }
   result.reviewQueue=queue.map(x=>x.key);
-  for(const item of queue){
+  for(const [index,item] of queue.entries()){
+    const number=index+1;
     const packet=publicPacket(item);
     const output={key:item.key,company:packet.company,title:packet.title,priority:item.priority,url:item.job.url,
       aliases:proposed.duplicateLinks.filter(x=>x.into===item.job.url).map(x=>x.url),
@@ -72,28 +77,38 @@ export async function runWorkflow({request, history, evidence, adapters}) {
     result.items.push(output);
     try {
       usage.deepChecks++;
+      progress("review_started",number);
       const check=await adapters.review(packet,[...proof.values()]);
       output.decision=safeDecision(check);
       output.reason=typeof check?.reason==="string"?check.reason.slice(0,260):"검증 응답 확인 필요";
-      if(output.decision!=="recommend") continue;
+      if(output.decision!=="recommend") {
+        progress(output.decision==="skip"?"review_skipped":"review_held",number);
+        continue;
+      }
       const evidenceForDraft=selectEvidence(check.evidenceIds,proof);
-      if(check.mandatoryFit!=="yes"||!evidenceForDraft){output.decision="hold";output.reason="필수 조건 또는 근거 미확인";continue;}
+      if(check.mandatoryFit!=="yes"||!evidenceForDraft){output.decision="hold";output.reason="필수 조건 또는 근거 미확인";progress("review_held",number);continue;}
+      progress("review_recommended",number);
       usage.draftCalls++;
+      progress("draft_started",number);
       const proposal=await adapters.draft(packet,evidenceForDraft);
       const text=typeof proposal?.text==="string"?proposal.text.trim():"";
-      if(!text||text.length>1400){output.draftState="blocked";continue;}
+      if(!text||text.length>1400){output.draftState="blocked";progress("draft_blocked",number);continue;}
       usage.finalChecks++;
+      progress("final_started",number);
       const final=await adapters.finalCheck({job:packet,draft:text},evidenceForDraft);
       if(final?.approved!==true || (Array.isArray(final?.issues)&&final.issues.length)){
         output.draftState="blocked";
+        progress("draft_blocked",number);
         continue;
       }
       output.draftState="verified";
       output.draft=text;
+      progress("draft_verified",number);
     } catch {
       output.decision="hold";
       output.draftState="blocked";
       output.reason="단계 실행 실패. 자동 재시도하지 않음.";
+      progress("item_error",number);
     }
   }
   return result;
