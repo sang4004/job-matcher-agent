@@ -45,3 +45,13 @@ Windows 브리지에는 별도 `pilot/job-workflow-progress` 작업본을 사용
 `--mark-shown <runId>`는 텔레그램의 최종 메시지 갱신 성공 뒤에만 수행합니다. 텔레그램 없이 다츠에서 실행하면 결과 발송이 성공한 뒤 동일한 확인을 호스트에서 호출합니다. 발송 또는 확인이 불확실하면 해당 실행의 후보는 재발송을 막기 위해 임시로 제외됩니다. 순서를 바꿔 임의로 `--mark-shown`을 호출하지 않습니다. 실제 발송을 확인한 뒤 해당 실행을 확정하거나, 미발송을 확인한 경우에만 임시 표시를 해소합니다.
 
 모의 검증: `node --import tsx --test pipeline/pilot/*.test.mjs`, `PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s integrations -p 'test_*.py'`. 이 테스트는 유료 모델, 실제 채용 사이트, 텔레그램, 운영 노션에 연결하지 않습니다.
+
+## One-message Preview activation (separate from regular operations)
+
+This deployment accepts exactly one public job per request. The local Telegram worker uses an exclusive one-attempt permit in its private results folder, rejects non-search commands, and won't retry an uncertain response. Do not expose the API or disable project protection. Create a manual preview for `pilot/telegram-live-one`; pushing does not enable it and the build sends no Gemini request.
+
+1. Keep `GEMINI_API_KEY` in Vercel. Set a **new**, random, 64-hex `PILOT_BRIDGE_TOKEN` as a sensitive, Preview-only environment variable scoped to this branch. Do not reuse the Telegram or Notion credentials. Set branch-scoped `PILOT_GENERATION_ENABLED=1` only when ready to validate. If standard Vercel authentication blocks the PC, use Vercel's authorized automation credential as a header; keep protection on. No URL-embedded tokens.
+2. Give a dedicated **internal Notion integration** read/write access to the private job tracker only. Keep the key in the Windows user's private process environment. The existing Dot connector does not share credentials with a Telegram worker.
+3. Use a private Windows config with `liveMode:"one-public-job"`, one previously verified public/unseen listing, a checklist of short resume excerpts, installed model executable entry points, the Notion data-source ID and the protected Preview endpoint. Point the installed bridge at this release and use a separate private results directory. Keep originally installed demo behavior for rollback.
+4. Start with `node pipeline/pilot/workflow-runner.mjs --live-preflight`. This checks the Notion fields, read access, authenticated Preview readiness and candidate count without calling a model. If it does not report exactly one candidate, verify a new eligible, open source instead of proceeding.
+5. In the allowed private Telegram room, send `@탐색이 찾아줘` once. Check Gemini's returned usage, Notion readback and delivered message. The cursor resets only by creating a new, separately approved test period; don't delete the existing one-attempt marker to retry.

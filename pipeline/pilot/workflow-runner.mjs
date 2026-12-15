@@ -4,6 +4,7 @@ import { entry, runWorkflow, telegramSummary } from "./workflow.mjs";
 import { createSources } from "./workflow-sources.mjs";
 import { createNotion } from "./workflow-notion.mjs";
 import { createAgentAdapters, createScreenClient } from "./workflow-agents.mjs";
+import { ref, priority } from "./ranked-intake.mjs";
 import { progressFrame, runProgressDemo } from "./workflow-progress.mjs";
 
 export async function executeRequest({request,runId,dir,history,adapters,evidence,notion,now=Date.now(),progress=()=>{}}){
@@ -62,6 +63,30 @@ export async function executeRequest({request,runId,dir,history,adapters,evidenc
   }
 }
 
+export function restrictToOneLiveSearch(adapters, dir) {
+  return {
+    ...adapters,
+    async collect() {
+      const result=await adapters.collect();
+      const candidates=result.jobs.filter(job=>ref(job.url)&&priority(job).eligible&&job.status==="open");
+      if(candidates.length>1)throw Error("single_candidate_required");
+      return {...result,jobs:candidates};
+    },
+    async screen(jobs,evidence) {
+      if(jobs.length!==1)throw Error("single_candidate_required");
+      // Validate the protected route before consuming the one local paid-call permit.
+      await adapters.screen.probe();
+      const permit=join(dir,"one-paid-call.used");
+      await writeFile(permit,"Reserved before paid call. Do not remove without confirming the provider result.\n",
+        {encoding:"utf8",mode:0o600,flag:"wx"}).catch(e=>{
+          if(e.code==="EEXIST")throw Error("paid_pilot_used");
+          throw e;
+        });
+      return adapters.screen(jobs,evidence);
+    },
+  };
+}
+
 export async function acknowledgeRecommendation({notion,dir,runId}){
   if(!/^[a-zA-Z0-9_-]{3,72}$/.test(runId??""))throw Error("invalid run id");
   const lockPath=join(dir,"workflow.lock");
@@ -81,27 +106,45 @@ if(process.argv[1] && process.argv[1].endsWith("workflow-runner.mjs")){
     if(process.env.PILOT_WORKFLOW_ENABLED!=="1"||process.env.PILOT_LIVE_CALLS_APPROVED!=="yes")throw Error("disabled");
     const configPath=process.env.PILOT_WORKFLOW_CONFIG;
     if(!configPath||!process.env.PILOT_WORKFLOW_RESULTS)throw Error("missing configuration");
-    const config=JSON.parse(await readFile(configPath,"utf8"));
+    const config=JSON.parse((await readFile(configPath,"utf8")).replace(/^\uFEFF/,""));
+    if(config.liveMode!=="one-public-job")throw Error("live_mode_missing");
+    const dir=resolve(process.env.PILOT_WORKFLOW_RESULTS);
     const [role,phrase,runId]=process.argv.slice(2);
     const notion=createNotion({token:process.env.PILOT_NOTION_TOKEN,dataSourceId:config.notionDataSourceId});
     if(role==="--mark-shown"){
-      const count=await acknowledgeRecommendation({notion,dir:resolve(process.env.PILOT_WORKFLOW_RESULTS),runId:phrase});
+      const count=await acknowledgeRecommendation({notion,dir,runId:phrase});
       process.stdout.write(JSON.stringify({ok:true,count})+"\n");
     } else {
       const request=entry(role,phrase);
-      if(!request||request.mode==="invalid-link")throw Error("unsupported link");
-      const sources=createSources(config,{saraminKey:process.env.PILOT_SARAMIN_ACCESS_KEY});
+      const probe=role==="--live-preflight";
+      if(!probe&&request?.mode!=="search")throw Error("single_search_only");
+      // Smoke test only uses a fresh, reviewed public listing. No unapproved site scraping or extra provider.
+      const sources=createSources({reviewedListings:config.reviewedListings});
       const agents=await createAgentAdapters({codex:config.codex,claude:config.claude});
-      const screen=request.mode==="search"?createScreenClient({url:config.previewScreenUrl,
-        token:process.env.PILOT_BRIDGE_TOKEN,protectionSecret:process.env.PILOT_PREVIEW_AUTOMATION_SECRET}):undefined;
-      const {message,results}=await executeRequest({request,runId,dir:resolve(process.env.PILOT_WORKFLOW_RESULTS),
-        evidence:config.evidence,adapters:{...sources,...agents,screen},notion,progress});
-      // Chat safe only: confidential evidence, actual draft body and private file location stay local.
-      process.stdout.write(JSON.stringify({ok:true,message,deliveryPending:results.deliveryPending})+"\n");
+      const screen=createScreenClient({url:config.previewScreenUrl,
+        token:process.env.PILOT_BRIDGE_TOKEN,protectionSecret:process.env.PILOT_PREVIEW_AUTOMATION_SECRET});
+      const adapters=restrictToOneLiveSearch({...sources,...agents,screen},dir);
+      if(probe){
+        await notion.poolReady();
+        await notion.load();
+        await screen.probe();
+        const intake=await adapters.collect();
+        process.stdout.write(JSON.stringify({ok:true,notionReady:true,previewReady:true,publicCandidates:intake.jobs.length,paidCalls:0})+"\n");
+      } else {
+        const {message,results}=await executeRequest({request,runId,dir,
+          evidence:config.evidence,adapters,notion,progress});
+        // Chat safe only: confidential evidence, actual draft body and private file location stay local.
+        process.stdout.write(JSON.stringify({ok:true,message,deliveryPending:results.deliveryPending})+"\n");
+      }
     }
   }catch(e){
     const note={
       disabled:"실공고 자동 분석은 아직 꺼져 있어요.",
+      live_mode_missing:"실공고 1건 시험 실행 설정이 필요해요. 유료 호출은 없었어요.",
+      single_search_only:"이번 실공고 시험은 탐색이의 찾아줘 한 건만 열려 있어요.",
+      paid_pilot_used:"예약된 유료 검증 1회를 이미 시도했어요. 자동 재호출하지 않아요.",
+      single_candidate_required:"실공고 1건 시험에는 상태 확인이 끝난 후보 1건만 넣어야 해요.",
+      preview_not_armed:"Gemini Preview가 아직 활성화되지 않았어요. 유료 호출은 없었어요.",
       notion_pool_fields_missing:"노션의 후보 이력 필드가 준비되지 않아 모델 호출 전에 멈췄어요.",
       duplicate_request:"이 요청은 이미 처리했거나 실행 중단 후 확인을 기다리고 있어요.",
       workflow_busy:"이미 다른 공고 실행을 처리 중이에요.",

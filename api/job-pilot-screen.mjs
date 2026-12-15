@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 const MODEL = "gemini-3.8-flash";
-export const BRANCH = "pilot/job-workflow-integration";
+export const BRANCH = "pilot/telegram-live-one";
 const KEYS = /^[a-zA-Z0-9:_-]{1,100}$/;
 const MAX_BODY = 36_000;
 const outSchema = {type:"object",properties:{scores:{type:"array",items:{type:"object",
@@ -49,9 +49,10 @@ export function createScreenHandler({env=process.env,sendGemini=fetch}={}){
     if(env.VERCEL_ENV!=="preview"||env.VERCEL_GIT_COMMIT_REF!==BRANCH)return send(404,{error:"unavailable"});
     if(request.method!=="POST")return send(405,{error:"method"});
     if(!tokenMatches(request.headers.get("authorization"),env.PILOT_BRIDGE_TOKEN))return send(401,{error:"unauthorized"});
+    if(request.headers.get("x-job-pilot-probe")==="1")return send(200,{ready:env.PILOT_GENERATION_ENABLED==="1"&&Boolean(env.GEMINI_API_KEY),maxJobs:1});
     if(env.PILOT_GENERATION_ENABLED!=="1"||!env.GEMINI_API_KEY)return send(503,{error:"generation_disabled"});
     let data;
-    try{data=validate(await readBounded(request));}catch{return send(400,{error:"invalid_batch"});}
+    try{data=validate(await readBounded(request));if(data.jobs.length!==1)throw Error("single pilot");}catch{return send(400,{error:"invalid_batch"});}
     try{
       const modelInput={jobs:data.jobs,evidence:data.evidence};
       // Single generation only. No redirect, no retries, no input or provider error logging.

@@ -7,7 +7,7 @@ import { createScreenHandler,BRANCH } from "../../api/job-pilot-screen.mjs";
 import { createNotion } from "./workflow-notion.mjs";
 import { createSources, greenhouseBoard } from "./workflow-sources.mjs";
 import { entry,runWorkflow } from "./workflow.mjs";
-import { executeRequest, acknowledgeRecommendation } from "./workflow-runner.mjs";
+import { executeRequest, acknowledgeRecommendation, restrictToOneLiveSearch } from "./workflow-runner.mjs";
 import { ref } from "./ranked-intake.mjs";
 import { progressFrame } from "./workflow-progress.mjs";
 
@@ -241,4 +241,42 @@ test("missing Notion pool properties block work before any provider or model cal
     await assert.rejects(()=>executeRequest({request:{mode:"search"},runId:"schema-missing",dir,notion,evidence,
       adapters:{collect:async()=>assert.fail("paid path must not start")}}),/notion_pool_fields_missing/);
   }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test("on-demand preview probe performs no paid generation and limits real requests to one public job",async()=>{
+  const token="ab".repeat(32), env={VERCEL_ENV:"preview",VERCEL_GIT_COMMIT_REF:BRANCH,PILOT_BRIDGE_TOKEN:token,
+    PILOT_GENERATION_ENABLED:"1",GEMINI_API_KEY:"test-placeholder"};
+  let calls=0;
+  const handler=createScreenHandler({env,sendGemini:async()=>{calls++;
+    return fakeJson({usageMetadata:{promptTokenCount:1,candidatesTokenCount:2},candidates:[{finishReason:"STOP",
+      content:{parts:[{text:JSON.stringify({scores:[{key:"wanted:31",score:70,mandatoryFit:"unknown"}]})}]}}]});
+  }});
+  const make=(body,probe=false,key=token)=>new Request("https://example.test/api/job-pilot-screen",{
+    method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json",...(probe?{"x-job-pilot-probe":"1"}:{})},
+    body:JSON.stringify(body)
+  });
+  assert.equal((await handler(make({},true,"bad"))).status,401);
+  assert.deepEqual(await (await handler(make({},true))).json(),{ready:true,maxJobs:1});
+  assert.equal((await handler(make({jobs:[sample("wanted:31"),sample("wanted:32")],evidence}))).status,400);
+  assert.equal(calls,0);
+  assert.equal((await handler(make({jobs:[sample("wanted:31")],evidence}))).status,200);
+  assert.equal(calls,1);
+});
+
+test("independent Telegram requests cannot consume a second paid pilot permit, even on uncertain result",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"paid-once-"));
+  let calls=0,ready=false;
+  const screen=Object.assign(async ()=>{calls++;throw Error("unknown provider outcome");},{
+    probe:async()=>{if(!ready)throw Error("not yet enabled");return true;}
+  });
+  try {
+    const guarded=restrictToOneLiveSearch({screen,collect:async()=>({jobs:[job(31),job(32)]})},dir);
+    await assert.rejects(()=>guarded.collect(),/single_candidate_required/);
+    await assert.rejects(()=>guarded.screen([sample("wanted:31")],evidence),/not yet enabled/);
+    assert.equal(calls,0);
+    ready=true;
+    await assert.rejects(()=>guarded.screen([sample("wanted:31")],evidence),/unknown provider outcome/);
+    await assert.rejects(()=>guarded.screen([sample("wanted:31")],evidence),/paid_pilot_used/);
+    assert.equal(calls,1);
+  } finally {await rm(dir,{recursive:true,force:true});}
 });

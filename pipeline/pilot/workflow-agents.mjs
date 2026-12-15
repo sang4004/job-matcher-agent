@@ -57,12 +57,21 @@ export function createScreenClient({url,token,protectionSecret,request=fetch}){
   if(endpoint.protocol!=="https:"||endpoint.port||endpoint.username||endpoint.password||
      !endpoint.hostname.endsWith(".vercel.app")||endpoint.pathname!=="/api/job-pilot-screen"||
      endpoint.search||endpoint.hash||!/^[a-f0-9]{64}$/i.test(token??""))throw Error("private Vercel Preview connection missing");
-  return async (jobs,evidence)=>{
+  const headers={authorization:"Bearer "+token,"content-type":"application/json",
+    ...(protectionSecret?{"x-vercel-protection-bypass":protectionSecret}:{})};
+  const client=async (jobs,evidence)=>{
     const res=await request(endpoint.href,{method:"POST",redirect:"error",signal:AbortSignal.timeout(30_000),
-      headers:{authorization:"Bearer "+token,"content-type":"application/json",
-        ...(protectionSecret?{"x-vercel-protection-bypass":protectionSecret}:{})},
-      body:JSON.stringify({jobs,evidence})});
+      headers,body:JSON.stringify({jobs,evidence})});
     if(!res.ok)throw Error("preview_screen_http_"+res.status);
     return await res.json();
   };
+  client.probe=async ()=>{
+    const res=await request(endpoint.href,{method:"POST",redirect:"error",signal:AbortSignal.timeout(12000),
+      headers:{...headers,"x-job-pilot-probe":"1"},body:"{}"});
+    if(!res.ok)throw Error("preview_auth_http_"+res.status);
+    const data=await res.json();
+    if(data?.ready!==true||data.maxJobs!==1)throw Error("preview_not_armed");
+    return true;
+  };
+  return client;
 }
