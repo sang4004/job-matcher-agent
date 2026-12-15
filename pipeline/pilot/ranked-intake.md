@@ -14,3 +14,5 @@ node pipeline/pilot/rank-dry-run.mjs /path/to/private-intake.json
 ```
 
 아직 연결하지 않은 것: 각 채용 플랫폼의 승인된 수집 어댑터, 노션 서비스 자격증명을 이용한 자동 쓰기, 텔레그램의 실제 분석 실행. 원티드의 거부 응답을 우회하는 기능은 넣지 않았습니다. 입력 JSON이나 키를 Git에 올리지 않습니다.
+
+사람인: [공식 채용정보 API](https://oapi.saramin.co.kr/guide/job-search) 읽기 어댑터를 추가했습니다. `collectSaramin({approved:true,key,keyword})`는 승인된 키가 있을 때만 고정된 공식 목적지에 단일 요청을 합니다. 키나 요청 URL을 로그로 남기지 않으며, 차단되면 다른 주소로 재시도하지 않습니다. API 응답에 없는 직원 수·역할 증거는 별도로 확인해야 합니다. 실제 승인·라이브 호출은 확인하지 않았습니다.
