@@ -39,6 +39,7 @@ export async function collect(sites: Site[], search: SearchSettings, windowDays:
 
   const maxJobs = Number(process.env.MAX_JOBS_PER_SITE || 20);
   const collected: Partial<Record<Site, number>> = {};
+  const freshJobs: RawJob[] = [];
   const errors: Partial<Record<Site, string>> = {};
 
   const context = await launchPersistentBrowser();
@@ -70,6 +71,7 @@ export async function collect(sites: Site[], search: SearchSettings, windowDays:
           }
         }
         await upsertRawJobs(jobs);
+        freshJobs.push(...jobs);
         collected[site] = jobs.length;
         if (jobs.length === 0) errors[site] = "신규 공고 0건 (차단 또는 셀렉터 변경 가능성)";
       } catch (e) {
@@ -81,5 +83,5 @@ export async function collect(sites: Site[], search: SearchSettings, windowDays:
     await context.close();
   }
 
-  return { collected, errors };
+  return { collected, errors, freshJobs };
 }

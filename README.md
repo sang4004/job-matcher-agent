@@ -1,6 +1,6 @@
 # job-matcher-agent
 
-원티드·사람인·잡코리아 공고를 모아서 내 경력(Notion 포트폴리오 + 이력서)과 잘 맞는 공고 5개를 골라 분석해 주는 개인 대시보드.
+원티드·사람인·잡코리아 공고를 모아서 내 경력(Notion 포트폴리오 + 이력서)과 잘 맞는 공고 최대 4개를 골라 분석해 주는 개인 대시보드.
 
 ```
 [대시보드 (Next.js @ Vercel)] ── "새로 분석하기" ──▶ [GitHub Actions: pipeline.yml]
@@ -48,10 +48,12 @@
 ```bash
 npm run dev                  # 대시보드 로컬 실행
 npm run pipeline             # 수집+분석 전체 (로컬)
-npm run collect -- jobkorea  # 특정 사이트만 로컬 수집 → DB (Actions에서 막힐 때)
+npm run collect -- jobkorea  # 특정 사이트만 로컬 수집 → DB
 npm run profile:refresh      # Notion 동기화 + 프로필 갱신 (--force: 전체 다시 받기)
 npm run -s check-password    # 비밀번호가 로컬 .env 해시와 맞는지 확인
 npm run unlock-login         # 로그인 잠금 해제
 ```
 
-잡코리아가 Actions에서 막히면: GitHub Variables에 `COLLECT_SITES=wanted,saramin`을 넣고, 분석 전에 로컬에서 `npm run collect -- jobkorea`를 실행하면 됩니다. 분석기는 최근 `RAW_JOB_WINDOW_DAYS`(기본 7일) 안에 수집된 공고를 어디서 수집했든 함께 봅니다.
+예약 실행과 대시보드의 `새로 분석하기`는 이번에 수집한 공고만 봅니다. 필터와 중복 제거를 통과한 공고가 없으면 Gemini를 호출하지 않고 이전 추천을 유지합니다. 1차 선별은 1회, 심층 분석은 최대 4회로 제한됩니다. `SCREEN_TOP_K`가 더 작으면 그 값을 적용합니다.
+
+기존 수집분을 다시 분석해야 할 때만 로컬에서 `COLLECT_SITES=none npm run pipeline -- --include-recent`를 실행하세요. 최근 `RAW_JOB_WINDOW_DAYS`(기본 7일) 수집분을 분석하며 Gemini를 호출할 수 있습니다.
