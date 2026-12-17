@@ -6,6 +6,7 @@ import { RawJobSchema, type RawJob, type RunStats } from "../lib/types";
 import { analyzeJob } from "./ai/analyzer";
 import { screenJobs } from "./ai/screener";
 import { collect, parseSites } from "./collectors";
+import { loadAnalysisPool, screenWithinBudget } from "./analysis-budget";
 
 const env = (name: string, fallback: number) => Number(process.env[name] || fallback);
 
@@ -34,22 +35,33 @@ async function main() {
 
   const windowDays = env("RAW_JOB_WINDOW_DAYS", 7);
 
-  // 1) 수집 (COLLECT_SITES=none 이면 건너뜀 — 로컬에서 따로 수집한 경우)
+  // 예약·대시보드 실행은 이번 수집분만 분석. 기존 풀 재분석은 명시적 CLI 옵션.
+  const includeRecent = process.argv.includes("--include-recent");
   const sites = process.env.COLLECT_SITES === "none" ? [] : parseSites(process.env.COLLECT_SITES);
+  let freshJobs: RawJob[] = [];
   if (sites.length > 0) {
-    const { collected, errors } = await collect(sites, search, windowDays);
-    stats.collected = collected;
-    stats.collectErrors = errors;
+    const result = await collect(sites, search, windowDays);
+    stats.collected = result.collected;
+    stats.collectErrors = result.errors;
+    freshJobs = result.freshJobs;
   }
 
-  // 2) 분석 대상 풀: 최근 N일 안에 수집된 공고 (어디서 수집했든)
-  await setLatestRun({ status: "running", message: "필터링 및 1차 선별 중", stats, startedAt, finishedAt: null });
-  const since = new Date(Date.now() - windowDays * 86_400_000);
-  const rows = await db().select().from(schema.rawJobs).where(gte(schema.rawJobs.collectedAt, since));
-  const pool: RawJob[] = rows.map((r) =>
-    RawJobSchema.parse({ ...r, location: r.location ?? undefined, experience: r.experience ?? undefined }),
-  );
+  await setLatestRun({ status: "running", message: "공고 필터링 중", stats, startedAt, finishedAt: null });
+  const pool = await loadAnalysisPool(freshJobs, includeRecent, async () => {
+    const since = new Date(Date.now() - windowDays * 86_400_000);
+    const rows = await db().select().from(schema.rawJobs).where(gte(schema.rawJobs.collectedAt, since));
+    return rows.map((r) =>
+      RawJobSchema.parse({ ...r, location: r.location ?? undefined, experience: r.experience ?? undefined }),
+    );
+  });
   stats.pool = pool.length;
+  if (pool.length === 0) {
+    const message = Object.keys(stats.collectErrors).length > 0
+      ? "수집 오류 또는 미확인 출처가 있어 이번 분석을 건너뛰었습니다. 이전 추천을 유지합니다."
+      : "새로 수집된 공고가 없어 이번 분석을 건너뛰었습니다. 이전 추천을 유지합니다.";
+    await setLatestRun({ status: "done", message, stats, startedAt, finishedAt: new Date() });
+    return;
+  }
 
   // 3) 하드 필터 + 중복 제거
   const seen = await db().select({ key: schema.seenJobs.dedupeKey }).from(schema.seenJobs);
@@ -63,9 +75,16 @@ async function main() {
 
   // 4) Flash 1차 선별
   const evidence = await db().select().from(schema.evidenceUnits);
-  const candidates = await screenJobs(unique, profile, evidence, search, env("SCREEN_TOP_K", 8));
+  const candidates = await screenWithinBudget(unique, env("SCREEN_TOP_K", 4), (jobs, limit) =>
+    screenJobs(jobs, profile, evidence, search, limit),
+  );
   stats.screened = candidates.length;
   console.log(`🔎 1차 선별 ${candidates.length}건`);
+
+  if (candidates.length === 0) {
+    await setLatestRun({ status: "done", message: "1차 선별을 통과한 공고가 없습니다. 이전 추천을 유지합니다.", stats, startedAt, finishedAt: new Date() });
+    return;
+  }
 
   // 5) Pro 심층 분석
   await setLatestRun({ status: "running", message: `심층 분석 중 (${candidates.length}건)`, stats, startedAt, finishedAt: null });
